@@ -806,8 +806,30 @@
   function kunciU_(u) { return String(u.username || u.email || u.nama || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 60); }
   function nipSaya_(u) {
     var p = PROPS.getProperty('SPS_NIP_U_' + kunciU_(u)); if (p) return p;
-    var nm = normNm_(u.nama), L = settings_().pejabat || [], hit = L.filter(function (x) { var a = normNm_(x.nama); return x.nip && (a === nm || a.indexOf(nm) >= 0 || nm.indexOf(a) >= 0); });
-    return hit.length ? String(hit[0].nip).replace(/\D/g, '') : '';
+    var nm = normNm_(u.nama), cocok = function (L) { return L.filter(function (x) { var a = normNm_(x.nama); return x.nip && a.trim() && (a === nm || a.indexOf(nm) >= 0 || nm.indexOf(a) >= 0); })[0]; };
+    var hit = cocok(settings_().pejabat || []) || cocok(pegawaiSheet_());
+    return hit ? String(hit.nip).replace(/\D/g, '') : '';
+  }
+  /* daftar pegawai lengkap (sheet "Daftar Pegawai" di spreadsheet pegawai, PEGAWAI_SS_DEFAULT di Code.gs) — hanya nama & NIP, cache 6 jam */
+  function pegawaiSheet_() {
+    var c = CacheService.getScriptCache(), k = 'peg_nip_v1', v = c.get(k);
+    if (v) try { return JSON.parse(v); } catch (e) { }
+    var out = [];
+    try {
+      var ss = SpreadsheetApp.openById(typeof PEGAWAI_SS_DEFAULT !== 'undefined' ? PEGAWAI_SS_DEFAULT : '');
+      (ss.getSheets() || []).filter(function (sh) { return /pegawai/i.test(sh.getName()); }).forEach(function (sh) {
+        var V = sh.getDataRange().getValues(), hi = -1, cn = -1, ci = -1;
+        for (var i = 0; i < Math.min(10, V.length) && hi < 0; i++) {
+          var row = V[i].map(function (x) { return String(x).toLowerCase(); });
+          ci = row.findIndex(function (x) { return /^nip\b/.test(x.trim()); }); cn = row.findIndex(function (x) { return /nama/.test(x); });
+          if (ci >= 0 && cn >= 0) hi = i;
+        }
+        if (hi < 0) return;
+        V.slice(hi + 1).forEach(function (r) { var nip = String(r[ci] || '').replace(/\D/g, ''); if (nip.length >= 9 && r[cn]) out.push({ nama: String(r[cn]), nip: nip }); });
+      });
+    } catch (e) { }
+    try { c.put(k, JSON.stringify(out), 21600); } catch (e) { }
+    return out;
   }
   function passNip_(nip) { return PROPS.getProperty('SPS_PASS_NIP_' + nip) || PROPS.getProperty('SPS_PASS_AWAL') || ''; }
   function loginSpsNip_(nip, pass) {
@@ -817,7 +839,7 @@
     var m = t1.match(/name="_token"\s+value="([^"]+)"/) || t1.match(/<meta name="csrf-token" content="([^"]+)"/);
     var nama = (t1.match(/<input[^>]+name="([^"]+)"/gi) || []).map(function (x) { return (x.match(/name="([^"]+)"/i) || [])[1]; })
       .filter(function (n) { return n && !/^(_token|password|remember)$/i.test(n); });
-    var field = settings_().spsField || (nama.filter(function (n) { return /nip|user|email|login/i.test(n); })[0]) || 'username';
+    var field = (nama.filter(function (n) { return /nip|user|email|login/i.test(n); })[0]) || settings_().spsField || 'email';
     var payload = { _token: m ? m[1] : '', password: pass }; payload[field] = nip;
     var r2 = UrlFetchApp.fetch(SPS_BASE + '/login', { method: 'post', payload: payload, muteHttpExceptions: true, followRedirects: false, headers: { Cookie: cookie, Referer: SPS_BASE + '/login' } });
     cookie = gabungCookie_(cookie, r2);
