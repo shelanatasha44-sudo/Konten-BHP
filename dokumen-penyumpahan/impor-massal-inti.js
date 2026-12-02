@@ -11,7 +11,7 @@
  * sudah ada di aplikasi dilewati sebelum ke AI. Cek silang & aturan kelayakan dijalankan aplikasi saat menyimpan antrean.
  */
 (function () {
-  var VERSI = '2026-12-02.8-gambar';
+  var VERSI = '2026-12-02.9-spsnip';
   var OCR_MAKS_BYTE = 2 * 1024 * 1024, OCR_MAKS_HAL = 10, MAKS_AI = 30 * 1024 * 1024;
   var DATA_PROP = 'IMPOR_DATA_ID';
   var KECUALI = /kecuali|dikecualikan|arsip|batal|tidak dilayani/i;
@@ -796,8 +796,68 @@
     return h ? { id: h.getId(), nama: h.getName(), url: 'https://drive.google.com/file/d/' + h.getId() + '/view', folderId: folder.getId() } : null;
   }
 
+
+  /* ---------- SPS dengan akun masing-masing pegawai (per Desember 2026: login SPS memakai NIP pegawai) ----------
+   * NIP diambil dari daftar pegawai di Pengaturan (dicocokkan dengan nama pengguna aplikasi), atau diisi sendiri.
+   * Kata sandi: milik pegawai (bila sudah diganti) atau kata sandi awal yang diisi Admin Utama — disimpan di Script Properties,
+   * tidak pernah dikirim balik ke aplikasi. Penomoran, penguncian & pencatatan tetap memakai apiAmbilNomor di Code.gs. */
+  var G_ = (0, eval)('this');
+  function normNm_(n) { return ' ' + String(n || '').toUpperCase().replace(/,.*$/, '').replace(/[^A-Z ]/g, ' ').replace(/\s+/g, ' ').trim() + ' '; }
+  function kunciU_(u) { return String(u.username || u.email || u.nama || '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 60); }
+  function nipSaya_(u) {
+    var p = PROPS.getProperty('SPS_NIP_U_' + kunciU_(u)); if (p) return p;
+    var nm = normNm_(u.nama), L = settings_().pejabat || [], hit = L.filter(function (x) { var a = normNm_(x.nama); return x.nip && (a === nm || a.indexOf(nm) >= 0 || nm.indexOf(a) >= 0); });
+    return hit.length ? String(hit[0].nip).replace(/\D/g, '') : '';
+  }
+  function passNip_(nip) { return PROPS.getProperty('SPS_PASS_NIP_' + nip) || PROPS.getProperty('SPS_PASS_AWAL') || ''; }
+  function loginSpsNip_(nip, pass) {
+    var r1 = UrlFetchApp.fetch(SPS_BASE + '/login', { muteHttpExceptions: true, followRedirects: false }), t1 = r1.getContentText();
+    if (r1.getResponseCode() === 307 || r1.getResponseCode() === 308) throw new Error('SPS menolak server aplikasi (HTTP ' + r1.getResponseCode() + ' — perlindungan bot CDN). Ambil nomor manual di SPS.');
+    var cookie = gabungCookie_('', r1);
+    var m = t1.match(/name="_token"\s+value="([^"]+)"/) || t1.match(/<meta name="csrf-token" content="([^"]+)"/);
+    var nama = (t1.match(/<input[^>]+name="([^"]+)"/gi) || []).map(function (x) { return (x.match(/name="([^"]+)"/i) || [])[1]; })
+      .filter(function (n) { return n && !/^(_token|password|remember)$/i.test(n); });
+    var field = settings_().spsField || (nama.filter(function (n) { return /nip|user|email|login/i.test(n); })[0]) || 'username';
+    var payload = { _token: m ? m[1] : '', password: pass }; payload[field] = nip;
+    var r2 = UrlFetchApp.fetch(SPS_BASE + '/login', { method: 'post', payload: payload, muteHttpExceptions: true, followRedirects: false, headers: { Cookie: cookie, Referer: SPS_BASE + '/login' } });
+    cookie = gabungCookie_(cookie, r2);
+    var loc = String(r2.getAllHeaders().Location || r2.getAllHeaders().location || '');
+    if (r2.getResponseCode() === 307 || r2.getResponseCode() === 308) throw new Error('SPS menolak server aplikasi (HTTP ' + r2.getResponseCode() + ' — perlindungan bot CDN). Ambil nomor manual di SPS.');
+    if (r2.getResponseCode() >= 400 || /\/login/.test(loc)) throw new Error('Login SPS dengan NIP ' + nip + ' ditolak (HTTP ' + r2.getResponseCode() + '). Periksa kata sandi SPS Anda di menu 👤 Menu → 🔢 Akun SPS saya.');
+    return cookie;
+  }
+  function pakaiAkunSaya_(t) {
+    var u = user_(t), nip = nipSaya_(u);
+    if (!nip) return null; /* NIP tidak ditemukan → akun bersama lama (bila masih ada) */
+    var pass = passNip_(nip);
+    if (!pass) throw new Error('Kata sandi SPS belum diisi. Admin Utama: isi kata sandi awal SPS di 👤 Menu → 🔢 Akun SPS saya, atau isi kata sandi Anda di menu 👤 Menu → 🔢 Akun SPS saya.');
+    var c = loginSpsNip_(nip, pass);
+    G_.spsCookie_ = function () { return c; };
+    return nip;
+  }
+  function ambilNomor(t, id, dok, info) { pakaiAkunSaya_(t); return apiAmbilNomor(t, id, dok, info || {}); }
+  function spsAkunInfo(t) {
+    var u = user_(t), nip = nipSaya_(u);
+    return { nama: u.nama, nip: nip, passSaya: !!(nip && PROPS.getProperty('SPS_PASS_NIP_' + nip)), passAwal: !!PROPS.getProperty('SPS_PASS_AWAL') };
+  }
+  /* o = {nip, pass} untuk diri sendiri; {passAwal} hanya Admin Utama. Nilai kosong = tidak diubah; '-' = hapus. */
+  function spsAkunAtur(t, o) {
+    var u = user_(t); o = o || {};
+    if (o.passAwal !== undefined && o.passAwal !== '') { super_(t); if (o.passAwal === '-') PROPS.deleteProperty('SPS_PASS_AWAL'); else PROPS.setProperty('SPS_PASS_AWAL', String(o.passAwal)); }
+    if (o.nip !== undefined && o.nip !== '') { var n = String(o.nip).replace(/\D/g, ''); if (o.nip === '-') PROPS.deleteProperty('SPS_NIP_U_' + kunciU_(u)); else if (n.length >= 9) PROPS.setProperty('SPS_NIP_U_' + kunciU_(u), n); else throw new Error('NIP tidak valid.'); }
+    var nip = nipSaya_(u);
+    if (o.pass !== undefined && o.pass !== '') { if (!nip) throw new Error('Isi NIP dulu.'); if (o.pass === '-') PROPS.deleteProperty('SPS_PASS_NIP_' + nip); else PROPS.setProperty('SPS_PASS_NIP_' + nip, String(o.pass)); }
+    log_(u, 'PENGATURAN', '', '', 'Akun SPS pegawai diperbarui');
+    return spsAkunInfo(t);
+  }
+  function spsTesSaya(t) { var nip = pakaiAkunSaya_(t); if (!nip) throw new Error('NIP Anda tidak ditemukan di daftar pegawai — isi NIP di menu 👤 Menu → 🔢 Akun SPS saya.'); return 'Login SPS berhasil dengan NIP ' + nip + '.'; }
+
   return {
     versi: VERSI,
+    ambilNomor: ambilNomor,
+    spsAkunInfo: spsAkunInfo,
+    spsAkunAtur: spsAkunAtur,
+    spsTesSaya: spsTesSaya,
     cariPdfPen: cariPdfPen,
     simpanPdfPen: simpanPdfPen,
     berkasBaru: berkasBaru,
