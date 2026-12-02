@@ -11,7 +11,7 @@
  * sudah ada di aplikasi dilewati sebelum ke AI. Cek silang & aturan kelayakan dijalankan aplikasi saat menyimpan antrean.
  */
 (function () {
-  var VERSI = '2026-11-17.7-sippcf';
+  var VERSI = '2026-12-02.8-gambar';
   var OCR_MAKS_BYTE = 2 * 1024 * 1024, OCR_MAKS_HAL = 10, MAKS_AI = 30 * 1024 * 1024;
   var DATA_PROP = 'IMPOR_DATA_ID';
   var KECUALI = /kecuali|dikecualikan|arsip|batal|tidak dilayani/i;
@@ -395,6 +395,10 @@
     var sistem = (typeof sistemAI_ === 'function' ? sistemAI_(o.prompt || '') : (o.prompt || '') + '\nBalas HANYA satu objek JSON, tanpa penjelasan.');
     var content;
     if (o.teks) content = [{ type: 'text', text: '<penetapan>\n' + String(o.teks).slice(0, 150000) + '\n</penetapan>' }];
+    else if (Array.isArray(o.gambar) && o.gambar.length) {
+      content = o.gambar.slice(0, 30).map(function (g) { return { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: String(g) } }; });
+      content.push({ type: 'text', text: 'Gambar di atas adalah halaman-halaman dokumen (berurutan). Baca sesuai instruksi; periksa setiap halaman.' });
+    }
     else if (o.b64) {
       var mime = o.mime || 'application/pdf';
       content = [/pdf/.test(mime) ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: o.b64 } }
